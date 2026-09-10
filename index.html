@@ -292,7 +292,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
     <div class="grp" data-for="stamp" style="max-width:min(70vw,900px);overflow-x:auto">
       <label>よく使う文字</label><span id="stampRow"></span>
     </div>
-    <div class="grp" data-for="stamp"><span style="color:#8d97a1">登録：なげなわで囲んで「よく使う文字に登録」／貼付：下から選んで置きたい場所をタップ</span></div>
+    <div class="grp" data-for="stamp"><span style="color:#8d97a1">登録：なげなわで囲んで「よく使う文字に登録」／貼付：選んで置きたい場所をタップ、そのまま押さえて動かすと位置を微調整できます</span></div>
     </div>
     <div class="optsR">
     <span class="switch hint2" style="color:#8d97a1">2本指：ピンチで拡縮・スライドで移動・ダブルタップで元に戻す</span>
@@ -321,7 +321,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v12';
+const APP_VERSION = 'v13';
 const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
@@ -1109,6 +1109,23 @@ function cancelStroke(){
   if(mode==='lasso'||mode==='lassoRect'){ lassoPts=null; lassoRect=null; renderOverlay(); }
   if(mode!=='pinch') mode=null;
 }
+/* 選択中のものを掴む。掴めたら true（なげなわツールとスタンプツールで共用）。
+   角のハンドル＝拡縮、上のハンドル＝回転、枠の中＝移動。 */
+function grabSel(x,y){
+  const b=S.selBox;
+  if(!b||!S.sel.length) return false;
+  const c=[b.x+b.w/2,b.y+b.h/2];
+  if(Math.hypot(x-(b.x+b.w+6),y-(b.y+b.h+6))<14){
+    mode='scale'; start=[x,y]; lastDist=Math.hypot(x-c[0],y-c[1])||1; pushUndo(); return true;
+  }
+  if(Math.hypot(x-c[0],y-(b.y-30))<14){
+    mode='rotate'; lastAng=Math.atan2(y-c[1],x-c[0]); pushUndo(); return true;
+  }
+  if(x>=b.x-6&&x<=b.x+b.w+6&&y>=b.y-6&&y<=b.y+b.h+6){
+    mode='move'; start=[x,y]; pushUndo(); return true;
+  }
+  return false;
+}
 let APP_READY=false;
 function onDown(ev){
   if(ev.button===2||!APP_READY) return;   // 初回読み込みが終わるまでは受け付けない
@@ -1154,18 +1171,20 @@ function onDown(ev){
   }
   if(S.tool==='eraser'){ pushUndo(); mode='erase'; eraseAt(x,y); return; }
   if(S.tool==='text'){ if(ta){ closeEditor(); return; } createText(x,y); return; }
-  if(S.tool==='stamp'){ placeStamp(x,y); return; }
-  if(S.tool==='select'){
-    const b=S.selBox;
-    if(b){
-      const hx=b.x+b.w+6, hy=b.y+b.h+6;
-      if(Math.hypot(x-hx,y-hy)<14){ mode='scale'; start=[x,y];
-        const c=[b.x+b.w/2,b.y+b.h/2]; lastDist=Math.hypot(x-c[0],y-c[1])||1; pushUndo(); return; }
-      const rx=b.x+b.w/2, ry=b.y-30;
-      if(Math.hypot(x-rx,y-ry)<14){ mode='rotate';
-        const c=[b.x+b.w/2,b.y+b.h/2]; lastAng=Math.atan2(y-c[1],x-c[0]); pushUndo(); return; }
-      if(x>=b.x-6&&x<=b.x+b.w+6&&y>=b.y-6&&y<=b.y+b.h+6){ mode='move'; start=[x,y]; pushUndo(); return; }
+  if(S.tool==='stamp'){
+    // 置いたスタンプは選択されたまま。もう一度その上を押さえれば、そのまま
+    // 指／ペンを離すまで動かして位置を微調整できる（角＝拡縮、上＝回転）。
+    if(grabSel(x,y)) return;
+    const copies=placeStamp(x,y);
+    if(copies&&copies.length){
+      S.sel=copies; S.selBox=boxOf(copies);
+      mode='move'; start=[x,y];        // 置いた指をそのままドラッグへ引き継ぐ
+      renderOverlay();
     }
+    return;
+  }
+  if(S.tool==='select'){
+    if(grabSel(x,y)) return;
     clearSel();
     if(S.lasso==='free'){ mode='lasso'; lassoPts=[[x,y]]; }
     else { mode='lassoRect'; start=[x,y]; lassoRect={x,y,w:0,h:0}; }
@@ -1932,6 +1951,7 @@ function placeStamp(x,y){
   });
   S.items.push(...copies);
   render(); scheduleSave();
+  return copies;
 }
 
 function stampThumb(st,w,h){
