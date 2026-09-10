@@ -170,6 +170,15 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 .mrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
 .btn{padding:9px 14px;border-radius:10px;border:1px solid var(--line);background:#fff;font-size:13px}
 .btn.pri{background:var(--bar);border-color:var(--bar);color:#fff}
+#stampRow{display:inline-flex;gap:8px;align-items:center;padding:8px 4px 2px}
+.stampChip{position:relative;display:inline-flex;align-items:center;justify-content:center;
+  width:56px;height:38px;border:1px solid var(--line);border-radius:8px;background:#fff;padding:2px;flex:0 0 auto}
+.stampChip.on{border-color:var(--accent);box-shadow:0 0 0 2px rgba(61,126,189,.25)}
+.stampChip canvas{display:block}
+.stampChip .del{position:absolute;top:-6px;right:-6px;width:17px;height:17px;border-radius:50%;
+  background:#c8384f;color:#fff;font-size:11px;line-height:17px;text-align:center;display:none}
+.stampChip:hover .del,.stampChip.on .del{display:block}
+.stampEmpty{color:#8d97a1;font-size:11px}
 #bSync[data-state="off"]{opacity:.45}
 #bSync[data-state="sync"]{color:#9fd3ff}
 #bSync[data-state="err"]{color:#ffb3b3}
@@ -212,6 +221,9 @@ input[type=range]{width:110px;accent-color:var(--accent)}
     </button>
     <button class="tbtn" id="tImage" title="画像を配置">
       <svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.2"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17l5-4.5 3.5 3L16 12l4 4"/></svg>
+    </button>
+    <button class="tbtn" id="tStamp" title="よく使う文字（スタンプ）">
+      <svg viewBox="0 0 24 24"><path d="M9 3h6a2 2 0 012 2v4.5a2 2 0 01-.6 1.4L15 12.4V14h4a2 2 0 012 2v2H3v-2a2 2 0 012-2h4v-1.6l-1.4-1.5A2 2 0 017 9.5V5a2 2 0 012-2z"/><path d="M4 21h16"/></svg>
     </button>
     <div class="divider"></div>
     <button class="tbtn" id="bUndo" title="元に戻す"><svg viewBox="0 0 24 24"><path d="M9 8H5V4"/><path d="M5 8a8 8 0 113 9.5"/></svg></button>
@@ -276,6 +288,11 @@ input[type=range]{width:110px;accent-color:var(--accent)}
       <button class="mini" id="fsPlus">＋</button>
     </div>
     <div class="grp" data-for="text"><label>色</label><span id="txColors"></span></div>
+    <!-- stamp -->
+    <div class="grp" data-for="stamp" style="max-width:min(70vw,900px);overflow-x:auto">
+      <label>よく使う文字</label><span id="stampRow"></span>
+    </div>
+    <div class="grp" data-for="stamp"><span style="color:#8d97a1">登録：なげなわで囲んで「よく使う文字に登録」／貼付：下から選んで置きたい場所をタップ</span></div>
     </div>
     <div class="optsR">
     <span class="switch hint2" style="color:#8d97a1">2本指：ピンチで拡縮・スライドで移動・ダブルタップで元に戻す</span>
@@ -304,7 +321,8 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v11';
+const APP_VERSION = 'v12';
+const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
   side : {x:56,  w:252},
@@ -449,7 +467,7 @@ const S={
   marker:{w:2,color:'#ffe14d'},
   eraser:{size:22},
   text:{font:"'Klee One'",size:16,color:'#1a1a1a'},
-  lasso:'free',
+  lasso:'free', stamp:null,
   penOnly:false,
   zoom:1, fit:1,
   items:[], sel:[], selBox:null,
@@ -586,7 +604,8 @@ function buildMonthGrid(){
   }
   const cells=monthMatrix(S.y,S.m);
   const rows=monthRows(S.y,S.m);
-  const rh=(g.h-g.head)/rows;
+  // 行数(4〜6)で割らず常に6で割る。4週・5週の月でも1マスの大きさが変わらない。
+  const rh=(g.h-g.head)/GRID_ROWS;
   for(let i=0;i<rows*7;i++){
     const r=Math.floor(i/7), c=i%7;
     const d=cells[i];
@@ -905,13 +924,15 @@ function redo(){ if(!S.redo.length) return; S.undo.push(snapshot()); S.items=JSO
 
 /* ---------- 保存 ---------- */
 let saveTimer=null, curId=null;
+const LAYOUT_VER=2;                       // 2 = 全月マス目の高さを統一した版
+const pageRecord=()=>({v:1,layout:LAYOUT_VER,items:S.items,at:Date.now()});
 function chip(t){ $('saveChip').textContent=t; }
 function scheduleSave(){
   if(!curId) return;
   chip('保存中…');
   clearTimeout(saveTimer);
   saveTimer=setTimeout(async()=>{
-    await Store.put(curId,{v:1,items:S.items,at:Date.now()});
+    await Store.put(curId,pageRecord());
     chip('保存済み');
     if(typeof scheduleSync==='function') scheduleSync();
   },300);
@@ -919,16 +940,46 @@ function scheduleSave(){
 async function flushSave(){
   clearTimeout(saveTimer);
   if(!curId) return;
-  await Store.put(curId,{v:1,items:S.items,at:Date.now()});
+  await Store.put(curId,pageRecord());
   chip('保存済み');
 }
 
+/* 旧版は月の週数(4〜6)でマス目の高さが変わっていた。高さを統一すると
+   既存の書き込みが別の日にずれてしまうので、書き込みを「元と同じ日のマス」へ
+   平行移動して引き継ぐ。消さない・形も変えない。1ページ1回だけ実行する。 */
+function itemTopLeft(it){
+  if(it.t==='stroke'){ let x=1e9,y=1e9; it.p.forEach(p=>{x=Math.min(x,p[0]);y=Math.min(y,p[1]);}); return {x,y}; }
+  return {x:it.x,y:it.y};
+}
+function migrateLayout(rec,id){
+  if(!rec||!rec.items||(rec.layout|0)>=LAYOUT_VER) return null;
+  const mm=/^m:(\d{4})-(\d{2})$/.exec(id);
+  if(!mm) return Object.assign({},rec,{layout:LAYOUT_VER});      // 月ページ以外は印だけ
+  const rows=monthRows(+mm[1],+mm[2]);
+  if(rows===GRID_ROWS) return Object.assign({},rec,{layout:LAYOUT_VER});
+  const oldRh=(L.grid.h-L.grid.head)/rows, newRh=(L.grid.h-L.grid.head)/GRID_ROWS;
+  const top=L.grid.y+L.grid.head;
+  let moved=0;
+  const items=rec.items.map(it=>{
+    const tl=itemTopLeft(it);
+    if(tl.x<L.grid.x||tl.y<top) return it;                        // サイドバー・ヘッダーはそのまま
+    const row=Math.max(0,Math.min(rows-1,Math.floor((tl.y-top)/oldRh)));
+    const dy=row*(newRh-oldRh);
+    if(!dy) return it;
+    const c=JSON.parse(JSON.stringify(it));
+    if(c.t==='stroke') c.p.forEach(p=>{ p[1]+=dy; }); else c.y+=dy;
+    moved++; return c;
+  });
+  return Object.assign({},rec,{items,layout:LAYOUT_VER,at:Date.now(),moved});
+}
 async function loadPage(){
   closeEditor();
   await flushSave().catch(()=>{});
   clearSel();
   const id=pageId();
-  const rec=await Store.get(id);
+  let rec=await Store.get(id);
+  const mig=migrateLayout(rec,id);
+  if(mig){ rec=mig; await Store.put(id,mig); }
   S.items=(rec&&rec.items)?rec.items:[];
   curId=id;
   S.undo.length=0; S.redo.length=0;
@@ -1103,6 +1154,7 @@ function onDown(ev){
   }
   if(S.tool==='eraser'){ pushUndo(); mode='erase'; eraseAt(x,y); return; }
   if(S.tool==='text'){ if(ta){ closeEditor(); return; } createText(x,y); return; }
+  if(S.tool==='stamp'){ placeStamp(x,y); return; }
   if(S.tool==='select'){
     const b=S.selBox;
     if(b){
@@ -1317,6 +1369,7 @@ function positionSelBar(){
       S.items.push(...copies); S.sel=copies; S.selBox=boxOf(copies); render(); renderOverlay(); scheduleSave(); });
     mk('削除',()=>{ pushUndo(); S.items=S.items.filter(it=>!S.sel.includes(it)); clearSel(); render(); scheduleSave(); });
     mk('前面へ',()=>{ pushUndo(); const s=S.sel.slice(); S.items=S.items.filter(i=>!s.includes(i)).concat(s); render(); scheduleSave(); });
+    mk('よく使う文字に登録',()=>{ saveStamp(); });
     mk('編集',()=>{ const t=S.sel.find(i=>i.t==='text'); if(t) openEditor(t); });
     mk('解除',()=>clearSel());
     editLayer.appendChild(selBar);
@@ -1417,7 +1470,7 @@ function toast(msg,ms){
 }
 
 /* ---------- ツール切替 ---------- */
-const TOOL_BTN={select:'tSelect',pen:'tPen',marker:'tMarker',eraser:'tEraser',text:'tText',image:'tImage'};
+const TOOL_BTN={select:'tSelect',pen:'tPen',marker:'tMarker',eraser:'tEraser',text:'tText',image:'tImage',stamp:'tStamp'};
 function setTool(t){
   if(t==='image'){ $('imgInput').click(); return; }
   S.tool=t;
@@ -1495,10 +1548,21 @@ window.addEventListener('keydown',e=>{
 
 /* ---------- ズーム ---------- */
 const stage=$('stage'), scroller=$('scroller');
+/* 紙のまわりに大きめの余白を持たせておくと、上へも下へも自由に動かせる。
+   余白が22pxしかないと「上端まで来たらそれ以上動かない」状態になるため。 */
+function stagePad(){
+  return {x:Math.max(22,Math.round((scroller.clientWidth||900)*0.45)),
+          y:Math.max(22,Math.round((scroller.clientHeight||700)*0.45))};
+}
+function sizeStage(z){
+  const p=stagePad();
+  stage.style.padding=p.y+'px '+p.x+'px';
+  stage.style.width=(PAGE_W*z+p.x*2)+'px';
+  stage.style.height=(PAGE_H*z+p.y*2)+'px';
+}
 function applyZoom(){
   page.style.transform=`scale(${S.zoom})`;
-  stage.style.width=(PAGE_W*S.zoom+44)+'px';
-  stage.style.height=(PAGE_H*S.zoom+44)+'px';
+  sizeStage(S.zoom);
   fitCanvas();
 }
 function setZoom(z){ S.zoom=Math.max(.3,Math.min(3,z)); applyZoom(); }
@@ -1510,8 +1574,7 @@ function zoomAnchor(z,px,py,cx,cy){
   z=Math.max(.3,Math.min(3,z));
   S.zoom=z;
   page.style.transform=`scale(${z})`;
-  stage.style.width=(PAGE_W*z+44)+'px';
-  stage.style.height=(PAGE_H*z+44)+'px';
+  sizeStage(z);
   const pr=page.getBoundingClientRect();
   scroller.scrollLeft+=(pr.left+px*z)-cx;
   scroller.scrollTop +=(pr.top +py*z)-cy;
@@ -1521,10 +1584,16 @@ function zoomAt(z,cx,cy){
   const pr=page.getBoundingClientRect();
   zoomAnchor(z,(cx-pr.left)/S.zoom,(cy-pr.top)/S.zoom,cx,cy);
 }
+function centerPage(){
+  const p=stagePad();
+  scroller.scrollLeft=p.x+(PAGE_W*S.zoom-scroller.clientWidth)/2;
+  scroller.scrollTop =p.y+(PAGE_H*S.zoom-scroller.clientHeight)/2;
+}
 function fitPage(){
   const w=scroller.clientWidth-52, h=scroller.clientHeight-52;
   S.fit=Math.min(w/PAGE_W,h/PAGE_H);
   setZoom(S.fit);
+  centerPage();
 }
 $('bZoomIn').onclick=()=>setZoom(S.zoom*1.2);
 $('bZoomOut').onclick=()=>setZoom(S.zoom/1.2);
@@ -1766,6 +1835,7 @@ async function syncNow(interactive){
       await driveWrite(tok,f&&f.id,body);
     }
     if(pullIn[curId]) await loadPage();                      // 開いているページが更新されたら反映
+    if(pullIn['stamps']) await loadStamps();                 // よく使う文字も端末間で共有
     syncAt=Date.now(); setSync('idle');
     if(interactive) toast('Google Driveと同期しました');
   }catch(e){
@@ -1811,6 +1881,93 @@ $('bSync').onclick=()=>connectDrive();
 let deferredInstall=null;
 window.addEventListener('beforeinstallprompt',e=>{ e.preventDefault(); deferredInstall=e; });
 
+/* =========================================================
+   よく使う文字（スタンプ）
+   なげなわで囲んだ手書きをそのまま部品として保存し、好きな場所へ何度でも置く。
+   保存先は他のページと同じStore（id='stamps'）なので Drive同期にそのまま乗る。
+   ========================================================= */
+const STAMP_MAX=30;
+let STAMPS=[];
+
+async function loadStamps(){
+  const rec=await Store.get('stamps');
+  STAMPS=(rec&&rec.list)||[];
+  buildStampRow();
+}
+async function saveStamps(){
+  await Store.put('stamps',{v:1,list:STAMPS,at:Date.now()});
+  scheduleSync();
+}
+
+/* 選択中の手書きを原点そろえで複製して登録 */
+function saveStamp(){
+  if(!S.sel.length){ toast('先になげなわで文字を囲んでね'); return; }
+  const b=boxOf(S.sel);
+  if(!b||b.w<2||b.h<2){ toast('登録できるものが選ばれていません'); return; }
+  const items=S.sel.map(it=>{
+    const c=JSON.parse(JSON.stringify(it));
+    c.id=uid(); translate(c,-b.x,-b.y); return c;
+  });
+  STAMPS.unshift({id:uid(),w:b.w,h:b.h,items});
+  if(STAMPS.length>STAMP_MAX) STAMPS.length=STAMP_MAX;
+  saveStamps(); buildStampRow();
+  toast('「よく使う文字」に登録しました');
+}
+
+function delStamp(id){
+  STAMPS=STAMPS.filter(s=>s.id!==id);
+  if(S.stamp&&S.stamp.id===id) S.stamp=null;
+  saveStamps(); buildStampRow();
+}
+
+/* 置く：タップ位置が中心になるように配置 */
+function placeStamp(x,y){
+  const st=S.stamp||STAMPS[0];
+  if(!st){ toast('登録された文字がありません'); return; }
+  pushUndo();
+  const dx=x-st.w/2, dy=y-st.h/2;
+  const copies=st.items.map(it=>{
+    const c=JSON.parse(JSON.stringify(it));
+    c.id=uid(); translate(c,dx,dy); return c;
+  });
+  S.items.push(...copies);
+  render(); scheduleSave();
+}
+
+function stampThumb(st,w,h){
+  const dpr=Math.min(2,window.devicePixelRatio||1);
+  const c=document.createElement('canvas');
+  c.width=w*dpr; c.height=h*dpr; c.style.width=w+'px'; c.style.height=h+'px';
+  const g=c.getContext('2d');
+  g.scale(dpr,dpr);
+  const pad=3, f=Math.min((w-pad*2)/Math.max(1,st.w),(h-pad*2)/Math.max(1,st.h),3);
+  g.translate((w-st.w*f)/2,(h-st.h*f)/2); g.scale(f,f);
+  try{ paintAll(g,st.items); }catch(e){}
+  return c;
+}
+
+function buildStampRow(){
+  const row=$('stampRow'); if(!row) return;
+  row.innerHTML='';
+  if(!STAMPS.length){
+    const s=document.createElement('span');
+    s.style.color='#8d97a1'; s.textContent='まだ登録がありません';
+    row.appendChild(s); return;
+  }
+  if(!S.stamp||!STAMPS.some(s=>s.id===S.stamp.id)) S.stamp=STAMPS[0];
+  STAMPS.forEach(st=>{
+    const chip=document.createElement('span');
+    chip.className='stampChip'+(S.stamp&&S.stamp.id===st.id?' on':'');
+    chip.appendChild(stampThumb(st,50,32));
+    const del=document.createElement('span');
+    del.className='del'; del.textContent='×'; del.title='削除';
+    del.onclick=e=>{ e.stopPropagation(); delStamp(st.id); };
+    chip.appendChild(del);
+    chip.onclick=()=>{ S.stamp=st; buildStampRow(); };
+    row.appendChild(chip);
+  });
+}
+
 /* ---------- ジェスチャー抑制 ---------- */
 document.addEventListener('gesturestart',e=>e.preventDefault());
 document.addEventListener('contextmenu',e=>{ if(e.target===cv) e.preventDefault(); });
@@ -1827,6 +1984,7 @@ document.addEventListener('visibilitychange',()=>{ if(document.hidden) flushSave
   syncChromeH();
   await Store.init();
   await loadPage();
+  await loadStamps();
   APP_READY=true;
   fitPage();
   if(document.fonts&&document.fonts.ready) document.fonts.ready.then(()=>render());
