@@ -321,7 +321,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v14';
+const APP_VERSION = 'v15';
 const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
@@ -2015,7 +2015,10 @@ function tickToday(){
   buildBackground();                                     // 黄色い枠を今日の位置へ
   renderOverlay();
 }
-setInterval(tickToday,30000);
+/* 見えていない間は何もしない（＝バックグラウンドでは完全に休む）。
+   戻ってきた瞬間に下の visibilitychange で必ず1回照合するので、
+   画面に出た時点の表示は常に正しい。 */
+setInterval(()=>{ if(!document.hidden) tickToday(); },30000);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden) tickToday(); });
 window.addEventListener('focus',tickToday);
 window.addEventListener('pageshow',tickToday);
