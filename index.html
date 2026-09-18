@@ -321,7 +321,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v13';
+const APP_VERSION = 'v14';
 const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
@@ -457,8 +457,18 @@ const Store=(()=>{
 })();
 
 /* ---------- 状態 ---------- */
-const today=new Date();
-const BASE_YEAR=today.getFullYear();
+/* 「今日」は起動時に1回だけ決めてしまうと、アプリを開きっぱなし（PWAは特に
+   何日も起動したまま）のときに日付が止まる。let にして随時つくり直す。 */
+let today=new Date();
+let BASE_YEAR=today.getFullYear();
+const dayKey=d=>d.getFullYear()*10000+d.getMonth()*100+d.getDate();
+/* 日付が変わっていたら today / BASE_YEAR を更新して true を返す */
+function refreshToday(){
+  const n=new Date();
+  if(dayKey(n)===dayKey(today)) return false;
+  today=n; BASE_YEAR=n.getFullYear();
+  return true;
+}
 const S={
   view:'month',
   y:today.getFullYear(), m:today.getMonth()+1, d:today.getDate(), wk:0,
@@ -551,7 +561,11 @@ function buildHeader(){
     ys.appendChild(b);
   });
   const tb=document.createElement('button'); tb.textContent='今日';
-  tb.onclick=()=>{ S.y=today.getFullYear(); S.m=today.getMonth()+1; S.d=today.getDate(); loadPage(); };
+  tb.onclick=()=>{
+    refreshToday();                       // 押した瞬間の「今日」へ飛ぶ
+    S.y=today.getFullYear(); S.m=today.getMonth()+1; S.d=today.getDate(); S.wk=0;
+    loadPage();
+  };
   ys.appendChild(tb);
   chromeLayer.appendChild(ys);
 }
@@ -1988,6 +2002,24 @@ function buildStampRow(){
   });
 }
 
+/* =========================================================
+   「今日」の自動更新
+   PWAは何日も起動したままになるので、日付が変わったことに気づけないと
+   黄色い枠が数日前に取り残される。定期的に、また画面に戻ってきたときに
+   実際の日付と照合し、変わっていたら紙面を描き直す。
+   ========================================================= */
+function tickToday(){
+  if(typeof mode!=='undefined'&&mode==='draw') return;   // 描いている最中は触らない
+  if(ta) return;                                         // 文字入力中も触らない
+  if(!refreshToday()) return;
+  buildBackground();                                     // 黄色い枠を今日の位置へ
+  renderOverlay();
+}
+setInterval(tickToday,30000);
+document.addEventListener('visibilitychange',()=>{ if(!document.hidden) tickToday(); });
+window.addEventListener('focus',tickToday);
+window.addEventListener('pageshow',tickToday);
+
 /* ---------- ジェスチャー抑制 ---------- */
 document.addEventListener('gesturestart',e=>e.preventDefault());
 document.addEventListener('contextmenu',e=>{ if(e.target===cv) e.preventDefault(); });
@@ -2000,6 +2032,8 @@ document.addEventListener('visibilitychange',()=>{ if(document.hidden) flushSave
     S.penOnly=true; $('penOnly').checked=true;
   }
   $('verChip').textContent=APP_VERSION;
+  refreshToday();                            // 復帰直後の1回目をここで合わせる
+  S.y=today.getFullYear(); S.m=today.getMonth()+1; S.d=today.getDate();
   setTool('pen'); setFS(16);
   syncChromeH();
   await Store.init();
