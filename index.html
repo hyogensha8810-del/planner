@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -179,6 +180,16 @@ input[type=range]{width:110px;accent-color:var(--accent)}
   background:#c8384f;color:#fff;font-size:11px;line-height:17px;text-align:center;display:none}
 .stampChip:hover .del,.stampChip.on .del{display:block}
 .stampEmpty{color:#8d97a1;font-size:11px}
+/* 引っ越し画面 */
+.mgbox{border:1px solid var(--line);border-radius:10px;background:#f7f9fb;padding:11px 13px;
+  font-size:12.5px;line-height:1.75;color:#41505f;margin-top:10px;white-space:pre-wrap}
+.mgbox.ok{background:#eef7f1;border-color:#a9d9bd;color:#1f6b45}
+.mgbox.ng{background:#fdf0f2;border-color:#edb7c0;color:#a8304a}
+.mgbox b{color:#24425f}
+.mgbox.ok b{color:#1f6b45}
+.modal h3{margin:20px 0 2px;font-size:13.5px;color:#24425f}
+.mgnote{font-size:12px;color:#8d97a1;margin-top:14px}
+.btn[disabled]{opacity:.45;pointer-events:none}
 #bSync[data-state="off"]{opacity:.45}
 #bSync[data-state="sync"]{color:#9fd3ff}
 #bSync[data-state="err"]{color:#ffb3b3}
@@ -321,7 +332,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v15';
+const APP_VERSION = 'v17';
 const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
@@ -867,6 +878,21 @@ function appendDraw(){
   ctx.restore();
   drawnIdx=p.length-1;
 }
+/* 画面の書き換えは1秒に60回までしか見えないのに、ペンはそれより細かく
+   イベントを送ってくる。1フレームに1回へまとめることで、見た目を変えずに
+   描画呼び出しの回数を減らす。線そのものは全点を使うので粗くならない。 */
+let drawRaf=null;
+function requestAppend(){
+  if(drawRaf) return;
+  drawRaf=requestAnimationFrame(()=>{
+    drawRaf=null;
+    if(mode==='draw'&&cursor&&liveMode==='append') appendDraw();
+  });
+}
+function flushAppend(){                       // 指を離した瞬間だけは即座に追いつかせる
+  if(drawRaf){ cancelAnimationFrame(drawRaf); drawRaf=null; }
+  if(mode==='draw'&&cursor&&liveMode==='append') appendDraw();
+}
 function buildBase(exclude){
   if(!baseCv){ baseCv=document.createElement('canvas'); baseCtx=baseCv.getContext('2d'); }
   if(baseCv.width!==cv.width||baseCv.height!==cv.height){ baseCv.width=cv.width; baseCv.height=cv.height; }
@@ -941,12 +967,22 @@ let saveTimer=null, curId=null;
 const LAYOUT_VER=2;                       // 2 = 全月マス目の高さを統一した版
 const pageRecord=()=>({v:1,layout:LAYOUT_VER,items:S.items,at:Date.now()});
 function chip(t){ $('saveChip').textContent=t; }
+/* 「空のまま開いただけ」のページに新しい保存時刻を付けないための番人。
+   これを付けてしまうと、同期のときに中身のあるDrive側より新しいと判定され、
+   書いたはずのページが空で上書きされる事故になる。
+   （全消去した場合は元に中身があるので、ちゃんと空が保存される） */
+async function skipEmptySave(id){
+  if(S.items.length) return false;
+  const cur=await Store.get(id);
+  return !cur||!(cur.items&&cur.items.length);
+}
 function scheduleSave(){
   if(!curId) return;
   chip('保存中…');
   clearTimeout(saveTimer);
   saveTimer=setTimeout(async()=>{
-    await Store.put(curId,pageRecord());
+    const id=curId;
+    if(!id||!(await skipEmptySave(id))) await Store.put(id,pageRecord());
     chip('保存済み');
     if(typeof scheduleSync==='function') scheduleSync();
   },300);
@@ -954,6 +990,7 @@ function scheduleSave(){
 async function flushSave(){
   clearTimeout(saveTimer);
   if(!curId) return;
+  if(await skipEmptySave(curId)) return;        // 空のまま開いただけなら書かない
   await Store.put(curId,pageRecord());
   chip('保存済み');
 }
@@ -1058,7 +1095,16 @@ cv.addEventListener('touchmove',e=>{ e.preventDefault(); },{passive:false});
 const DIAG={on:false,rows:[],cur:null,cancels:0};
 window.addEventListener('pointercancel',()=>{ DIAG.cancels++; if(DIAG.cur) DIAG.cur.cancel++; },true);
 function diagStart(ev){
-  DIAG.cur={t0:performance.now(),last:performance.now(),mv:0,gap:0,hnd:0,cancel:0,type:ev.pointerType};
+  DIAG.cur={t0:performance.now(),last:performance.now(),mv:0,raw:0,gap:0,hnd:0,cancel:0,
+            type:ev.pointerType,pmin:2,pmax:-1,tilt:false,zoom:S.zoom};
+}
+/* 合体イベント1点ごとの実測。筆圧が動いているか／傾きを拾えているかを見る */
+function diagPoint(e){
+  const c=DIAG.cur; if(!c) return;
+  c.raw++;
+  const p=e.pressure;
+  if(typeof p==='number'){ if(p<c.pmin)c.pmin=p; if(p>c.pmax)c.pmax=p; }
+  if((e.tiltX&&e.tiltX!==0)||(e.tiltY&&e.tiltY!==0)) c.tilt=true;
 }
 function diagMove(t0){
   const c=DIAG.cur; if(!c) return;
@@ -1071,13 +1117,29 @@ function diagEnd(pts){
   DIAG.rows.unshift(c); if(DIAG.rows.length>12) DIAG.rows.pop();
   if(DIAG.on) diagPaint();
 }
+function diagEnv(){
+  const s=screen;
+  return '端末 dpr='+(window.devicePixelRatio||1)+
+         ' 画面'+Math.round(s.width)+'×'+Math.round(s.height)+
+         ' 指'+(navigator.maxTouchPoints||0)+
+         '<br>キャンバス '+cv.width+'×'+cv.height+'（×'+dprEff.toFixed(2)+'）'+
+         ' 表示倍率 '+S.zoom.toFixed(2)+
+         '<br>'+(navigator.userAgent.match(/(?:iPhone |CPU )OS [\d_]+/)||['OS不明'])[0].replace(/_/g,'.');
+}
 function diagPaint(){
   const d=$('diag'); if(!d) return;
   d.innerHTML='<b>診断 '+APP_VERSION+'</b>　pointercancel合計: '+DIAG.cancels+
-    '<div style="opacity:.7;margin:2px 0 4px">pts=記録点 / mv=届いたイベント数 / ms=筆記時間 / gap=イベントが途切れた最大ms / hnd=自前処理に使ったms</div>'+
+    '<div style="opacity:.75;margin:3px 0 5px">'+diagEnv()+'</div>'+
+    '<div style="opacity:.7;margin:2px 0 4px">pen/touch=ペン種別 / 筆圧=最小〜最大（動かなければ筆圧非対応）/ '+
+    'raw=ペンが返した点 / Hz=1秒あたり / gap=イベントが途切れた最大ms / hnd=自前処理ms</div>'+
     DIAG.rows.map(r=>{
       const bad=r.gap>250||r.cancel>0;
-      return `<div style="color:${bad?'#ff9d9d':'#cfe6ff'}">${r.type} pts=${r.pts} mv=${r.mv} ms=${r.ms} `+
+      const hz=r.ms>60?Math.round(r.raw/(r.ms/1000)):null;
+      const pres=(r.pmax<0)?'なし'
+        : (r.pmax-r.pmin<0.02 ? '固定'+r.pmax.toFixed(2)+'（非対応）'
+                              : r.pmin.toFixed(2)+'〜'+r.pmax.toFixed(2));
+      return `<div style="color:${bad?'#ff9d9d':'#cfe6ff'}">${r.type} 筆圧${pres}${r.tilt?' 傾きあり':''}`+
+             `<br>　pts=${r.pts} raw=${r.raw} mv=${r.mv} ms=${r.ms}${hz?' '+hz+'Hz':''} `+
              `<b>gap=${Math.round(r.gap)}</b> hnd=${Math.round(r.hnd)}${r.cancel?' <b>CANCEL</b>':''}</div>`;
     }).join('');
 }
@@ -1115,6 +1177,7 @@ const penActive=()=>(mode==='draw'&&drawType==='pen')||(performance.now()-lastPe
 /* 描きかけを取り消す（2本目の指が触れたとき用） */
 function cancelStroke(){
   disarmHold();
+  if(drawRaf){ cancelAnimationFrame(drawRaf); drawRaf=null; }
   if(mode==='draw'&&cursor){
     S.items=S.items.filter(i=>i!==cursor);
     if(S.undo.length) S.undo.pop();
@@ -1149,6 +1212,11 @@ function onDown(ev){
     // パームリジェクション：ペンで描画中／直後の指は完全に無視する
     if(mode==='draw'&&drawType==='pen') return;
     if(S.penOnly&&penActive()) return;
+    /* Apple Pencil 以外の市販スタイラスは、iPadOS からは「指」として届く。
+       そのため線を引いている最中に手のひらが触れると 2本指＝ピンチと誤解され、
+       書きかけの線が丸ごと取り消されていた（＝書いている途中で途切れる正体）。
+       描画中に来た2本目の接触は手のひらとみなし、最初から無かったことにする。 */
+    if(mode==='draw'&&drawType==='touch'&&cursor&&cursor.p.length>2) return;
     touches.set(ev.pointerId,{x:ev.clientX,y:ev.clientY});
     try{ cv.setPointerCapture(ev.pointerId); }catch(e){}
     if(touches.size===1) gest={max:1,t0:performance.now(),moved:false,sx:ev.clientX,sy:ev.clientY};
@@ -1235,15 +1303,19 @@ function onMove(ev){
     }else{
       let evs=ev.getCoalescedEvents?ev.getCoalescedEvents():[];
       if(!evs.length) evs=[ev];
+      // 間引きは「画面上の距離」で決める。拡大中に点が粗くならず、
+      // 縮小中に無駄な点を貯めこまない。
+      const minGap=0.7/Math.max(.3,S.zoom);
       for(const e of evs){
+        diagPoint(e);
         const [ax,ay]=toPage(e);
         const last=cursor.p[cursor.p.length-1];
-        if(Math.hypot(ax-last[0],ay-last[1])<0.8) continue;   // 点を間引く
+        if(Math.hypot(ax-last[0],ay-last[1])<minGap) continue;
         cursor.p.push([ax,ay,e.pressure||.5]);
       }
     }
     if(Math.hypot(x-holdAnchor[0],y-holdAnchor[1])>3){ holdAnchor=[x,y]; armHold(); }
-    if(liveMode==='append') appendDraw(); else liveRender();
+    if(liveMode==='append') requestAppend(); else liveRender();
     diagMove(_t0);
     return;
   }
@@ -1293,6 +1365,7 @@ function onUp(ev){
   if(mode==='draw'&&drawId!=null&&ev&&ev.pointerId!==drawId) return;
   if(mode==='draw'){
     disarmHold();
+    flushAppend();                                    // 最後の区間を描き切ってから終う
     diagEnd(cursor?cursor.p.length:0);
     const wasMarker=cursor&&cursor.mode==='marker';
     cursor=null; drawType=null; drawId=null; baseValid=false;
@@ -1652,7 +1725,11 @@ function modal(html,setup){
 $('bMenu').onclick=()=>{
   const cid=localStorage.getItem('gdrive_client_id')||'';
   modal(`
-    <h2>保存とバックアップ</h2>
+    <h2>端末の引っ越し</h2>
+    <p>iPadを買い替えたときは、ここから手書きの内容をまるごと新しい端末へ移せます。</p>
+    <div class="mrow"><button class="btn pri" id="mMigrate">引っ越し画面をひらく</button></div>
+
+    <h2 style="margin-top:22px">保存とバックアップ</h2>
     <p>書き込みは端末内（IndexedDB）へ自動保存されています。以下は端末をまたぐバックアップ用です。</p>
     <div class="mrow">
       <button class="btn" id="mExp">JSONを書き出す</button>
@@ -1694,6 +1771,7 @@ $('bMenu').onclick=()=>{
       DIAG.on=!DIAG.on; $('diag').hidden=!DIAG.on; if(DIAG.on) diagPaint(); close();
       toast(DIAG.on?'診断表示をONにしました':'診断表示をOFFにしました');
     };
+    box.querySelector('#mMigrate').onclick=()=>{ close(); openMigrate(); };
     box.querySelector('#mExp').onclick=async()=>{ await exportJSON(); };
     box.querySelector('#mImp').onclick=()=>{ $('jsonInput').click(); close(); };
     const cidIn=box.querySelector('#mCid');
@@ -1867,7 +1945,8 @@ async function syncNow(interactive){
       const body=JSON.stringify({app:'handwriting-planner',v:1,at:new Date().toISOString(),pages:merged});
       await driveWrite(tok,f&&f.id,body);
     }
-    if(pullIn[curId]) await loadPage();                      // 開いているページが更新されたら反映
+    if(pullIn[curId]){ curId=null; await loadPage(); }        // 開いているページが更新されたら反映
+                                                              // （curId を外さないと自動保存が取り込んだ内容を潰す）
     if(pullIn['stamps']) await loadStamps();                 // よく使う文字も端末間で共有
     syncAt=Date.now(); setSync('idle');
     if(interactive) toast('Google Driveと同期しました');
@@ -1881,6 +1960,183 @@ function scheduleSync(){
   clearTimeout(syncTimer);
   syncTimer=setTimeout(()=>syncNow(false),20000);            // 書き込みが落ち着いたら送る
 }
+/* =========================================================
+   端末の引っ越し
+   旧端末：この端末にある全部をDriveへ送り、送った結果を読み直して「本当に
+           上がったか」を数で見せる。確認できるまで旧端末を消さずに済む。
+   新端末：Driveから全部を取り込む。
+   どちらもページ単位の「新しい方を残す」併合なので、順番を間違えて押しても
+   書いたものが消えることはない。
+   ========================================================= */
+function dataStats(pages){
+  const s={pages:0,marks:0,strokes:0,texts:0,images:0,stamps:0,first:null,last:null};
+  for(const id in pages){
+    const r=pages[id]; if(!r) continue;
+    if(id==='stamps'){ s.stamps=(r.list||[]).length; continue; }
+    const it=r.items||[];
+    if(!it.length) continue;
+    s.pages++; s.marks+=it.length;
+    it.forEach(i=>{ if(i.t==='stroke')s.strokes++; else if(i.t==='text')s.texts++; else if(i.t==='img')s.images++; });
+    const m=/^[mwdp]:(\d{4})-(\d{2})/.exec(id);
+    if(m){ const k=m[1]+'年'+(+m[2])+'月';
+      const n=m[1]+m[2];
+      if(!s._lo||n<s._lo){ s._lo=n; s.first=k; }
+      if(!s._hi||n>s._hi){ s._hi=n; s.last=k; } }
+  }
+  return s;
+}
+function statLine(s){
+  if(!s.pages&&!s.stamps) return '書き込みはまだありません';
+  const parts=[];
+  if(s.strokes) parts.push('手書き '+s.strokes+'本');
+  if(s.texts)   parts.push('文字 '+s.texts+'個');
+  if(s.images)  parts.push('画像 '+s.images+'枚');
+  if(s.stamps)  parts.push('よく使う文字 '+s.stamps+'個');
+  const range=(s.first&&s.last)?(s.first===s.last?s.first:s.first+'〜'+s.last):'';
+  return '書き込みのあるページ '+s.pages+'ページ'+(range?'（'+range+'）':'')+
+         (parts.length?'\n'+parts.join(' ／ '):'');
+}
+const recCount=r=>!r?0:(r.list?r.list.length:((r.items&&r.items.length)||0));
+/* 引っ越し用の併合。ふだんの同期より安全側に倒し、
+   「中身のあるページ」が「空のページ」に負けないようにする。
+   新しい端末でアプリを一度開いただけで空のページができても、
+   それが原因で古い端末の書き込みが消えることはない。 */
+function mergeForMigrate(rPages,lPages){
+  const merged={};
+  new Set([...Object.keys(rPages),...Object.keys(lPages)]).forEach(id=>{
+    const r=rPages[id], l=lPages[id];
+    const cr=recCount(r), cl=recCount(l);
+    if(cr&&!cl)      merged[id]=r;
+    else if(cl&&!cr) merged[id]=l;
+    else             merged[id]=(((r&&r.at)||0)>((l&&l.at)||0))?r:(l||r);
+  });
+  return merged;
+}
+/* どのGoogleアカウントに繋がっているか（取れなければ黙って省く） */
+async function driveAccount(tok){
+  try{
+    const r=await fetch('https://www.googleapis.com/drive/v3/about?fields=user(emailAddress)',
+      {headers:{Authorization:'Bearer '+tok}});
+    if(!r.ok) return null;
+    const j=await r.json();
+    return (j.user&&j.user.emailAddress)||null;
+  }catch(e){ return null; }
+}
+
+/* ① 古い端末 → Drive */
+async function migrateOut(tok,say){
+  say('この端末の書き込みをまとめています…');
+  await flushSave();
+  const lPages=await Store.all();
+  const local=dataStats(lPages);
+  if(!local.pages&&!local.stamps) throw new Error('この端末には送るデータがありません');
+
+  say('Driveを確認しています…');
+  const f=await driveFind(tok);
+  const remote=f?await driveRead(tok,f.id).catch(()=>null):null;
+  const merged=mergeForMigrate((remote&&remote.pages)||{},lPages);
+
+  say('Driveへ送っています…（ページ数によっては少し時間がかかります）');
+  const id=await driveWrite(tok,f&&f.id,
+    JSON.stringify({app:'handwriting-planner',v:1,at:new Date().toISOString(),pages:merged}));
+
+  say('送った中身を読み直して確認しています…');
+  const back=await driveRead(tok,id);            // 本当に上がったかを読み直して検算する
+  const up=dataStats((back&&back.pages)||{});
+  const missing=[];
+  if(up.pages<local.pages)   missing.push('ページ');
+  if(up.marks<local.marks)   missing.push('書き込み');
+  if(up.stamps<local.stamps) missing.push('よく使う文字');
+
+  syncAt=Date.now(); setSync('idle');
+  const acc=await driveAccount(tok);
+  if(missing.length) throw new Error('一部がDriveに届いていません（'+missing.join('・')+'）。もう一度お試しください');
+  return '✓ Driveへの保存が完了しました\n\n'+
+         'Drive上のデータ：\n'+statLine(up)+'\n\n'+
+         (acc?'保存先アカウント：'+acc+'\n':'')+
+         'ファイル名：planner-backup.json\n\n'+
+         '新しいiPadで同じGoogleアカウントにログインし、下の②を押してください。';
+}
+
+/* ② 新しい端末 ← Drive */
+async function migrateIn(tok,say){
+  say('Driveを確認しています…');
+  const f=await driveFind(tok);
+  if(!f) throw new Error('Driveに引っ越しデータ（planner-backup.json）が見つかりません。古い端末で①を先に実行するか、ログイン中のGoogleアカウントをご確認ください');
+
+  say('Driveから取り込んでいます…');
+  const remote=await driveRead(tok,f.id);
+  const rPages=(remote&&remote.pages)||{};
+  const got=dataStats(rPages);
+  if(!got.pages&&!got.stamps) throw new Error('Driveのデータが空でした。古い端末で①を実行してください');
+
+  await flushSave();                             // 手元の書きかけを先に確定させる
+  const lPages=await Store.all();
+  const merged=mergeForMigrate(rPages,lPages);   // この端末に書いたものも残す
+  // curId を外してから書き込む。これをしないと直後の loadPage() 冒頭の自動保存が、
+  // メモリに残っている古い内容で「取り込んだばかりの今月のページ」を上書きしてしまう。
+  curId=null;
+  await Store.putAll(merged);
+  localStorage.setItem('drive_connected','1');
+  await loadPage(); await loadStamps();
+  syncAt=Date.now(); setSync('idle');
+
+  const now=dataStats(await Store.all());
+  const acc=await driveAccount(tok);
+  return '✓ 取り込みが完了しました\n\n'+
+         'この端末のデータ：\n'+statLine(now)+'\n\n'+
+         (acc?'取り込み元アカウント：'+acc+'\n':'')+
+         'この端末も自動同期が有効になりました。以後はどちらで書いても両方に反映されます。';
+}
+
+function openMigrate(){
+  modal(`
+    <h2>端末の引っ越し</h2>
+    <p>手書きの線・文字・画像・よく使う文字（スタンプ）を、ご自身のGoogle Driveを経由して新しい端末へまるごと移します。アプリ本体は新しい端末のブラウザで同じURLを開いて「ホーム画面に追加」してください。</p>
+    <div class="mgbox" id="mgNow">この端末のデータを集計しています…</div>
+
+    <h3>① 古いiPadで押す</h3>
+    <p style="margin:2px 0 0">この端末の書き込みをすべてDriveへ保存し、ちゃんと上がったかを読み直して確認します。</p>
+    <div class="mrow"><button class="btn pri" id="mgOut">この端末の全部をDriveへ送る</button></div>
+
+    <h3>② 新しいiPadで押す</h3>
+    <p style="margin:2px 0 0">同じGoogleアカウントでログインして押すと、①で送った内容がこの端末に入ります。</p>
+    <div class="mrow"><button class="btn pri" id="mgIn">Driveから全部を取り込む</button></div>
+
+    <div class="mgbox" id="mgLog" hidden></div>
+    <p class="mgnote">※ 新しいiPadで②の完了表示を見るまで、古いiPadのアプリは消さないでください。<br>
+    ※ 順番を間違えて押しても、新しい方の書き込みを残して合流するので消えることはありません。</p>
+  `,(box,close)=>{
+    const now=box.querySelector('#mgNow'), log=box.querySelector('#mgLog');
+    const bOut=box.querySelector('#mgOut'), bIn=box.querySelector('#mgIn');
+    Store.all().then(p=>{ now.textContent='この端末のデータ：\n'+statLine(dataStats(p)); });
+
+    const say=t=>{ log.hidden=false; log.className='mgbox'; log.textContent=t; };
+    const ok =t=>{ log.hidden=false; log.className='mgbox ok'; log.textContent=t; };
+    const ng =t=>{ log.hidden=false; log.className='mgbox ng'; log.textContent='うまくいきませんでした\n\n'+t; };
+
+    // Googleの許可画面はタップの流れが切れると開けないので、await を挟まずに呼ぶ
+    const run=(fn,label)=>{
+      bOut.disabled=bIn.disabled=true;
+      say(label);
+      const done=()=>{ bOut.disabled=bIn.disabled=false; };
+      const go=tok=>fn(tok,say).then(m=>{ ok(m); done(); })
+                               .catch(e=>{ ng((e&&e.message)||'エラー'); setSync(localStorage.getItem('drive_connected')?'err':'off'); done(); });
+      if(accessToken&&Date.now()<tokenExp-60000){ setSync('sync'); go(accessToken); return; }
+      if(!initTokenClient()){
+        ng('Google側の準備中です。数秒おいてもう一度お試しください');
+        loadGIS().then(initTokenClient).catch(()=>{}); done(); return;
+      }
+      setSync('sync');
+      requestToken(true).then(go)
+        .catch(e=>{ ng('Googleへの接続ができませんでした（'+((e&&e.message)||'エラー')+'）');
+                    setSync(localStorage.getItem('drive_connected')?'err':'off'); done(); });
+    };
+    bOut.onclick=()=>run(migrateOut,'Googleの許可画面が出たら、いつも使っているアカウントを選んでください…');
+    bIn.onclick =()=>run(migrateIn, 'Googleの許可画面が出たら、古いiPadと同じアカウントを選んでください…');
+  });
+}
+
 function disconnectDrive(){
   localStorage.removeItem('drive_connected');
   accessToken=null; tokenExp=0; setSync('off');
