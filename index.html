@@ -278,7 +278,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
       <button class="mini on" id="lasFree">フリーハンド</button>
       <button class="mini" id="lasRect">長方形</button>
     </div>
-    <div class="grp" data-for="select"><span style="color:#8d97a1">囲んだ後：ドラッグで移動 / 角ハンドルで拡縮 / 上のハンドルで回転</span></div>
+    <div class="grp" data-for="select"><span style="color:#8d97a1">囲んだ後：ドラッグで移動 / 右下の角で拡縮 / 左の◎ハンドルで回転（⟲⟳ボタンなら15°ずつ）</span></div>
     <!-- text -->
     <div class="grp" data-for="text">
       <label>書体</label>
@@ -332,7 +332,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v17';
+const APP_VERSION = 'v18';
 const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
@@ -915,6 +915,25 @@ function liveRender(){
 }
 
 /* ---------- オーバーレイ（選択・なげなわ） ---------- */
+/* 回転ハンドルの位置。枠の左どなりが基本で、紙の左端に寄って
+   はみ出すときだけ右どなりへ逃がす。 */
+function rotHandle(b){
+  const gap=30;
+  if(b.x-gap-9>4) return {x:b.x-gap, y:b.y+b.h/2, side:1};
+  return {x:b.x+b.w+gap, y:b.y+b.h/2, side:-1};
+}
+let rotDrag=0;                       // ドラッグ中に回した角度（表示用）
+/* 回転の軸。回すたびに枠を取り直すと枠の中心がじわじわ動き、指の動きと
+   実際の回転量がずれていく（90°動かしても72°しか回らない）。
+   選択が変わるまで軸を固定し、移動・拡縮したときだけ取り直す。 */
+let pivotOwner=null, pivotVal=null;
+function selPivot(){
+  const b=S.selBox;
+  if(!b) return [0,0];
+  if(pivotOwner!==S.sel||!pivotVal){ pivotOwner=S.sel; pivotVal=[b.x+b.w/2,b.y+b.h/2]; }
+  return pivotVal;
+}
+function dropPivot(){ pivotOwner=null; pivotVal=null; }
 let lassoPts=null, lassoRect=null, eraCursor=null;
 let ovRaf=null;
 function requestOverlay(){ if(ovRaf) return; ovRaf=requestAnimationFrame(()=>{ ovRaf=null; renderOverlay(); }); }
@@ -948,9 +967,32 @@ function renderOverlay(){
     octx.fillStyle='#fff'; octx.strokeStyle='#3d7ebd'; octx.lineWidth=1.6;
     const hs=8;
     octx.beginPath(); octx.rect(b.x+b.w+6-hs/2,b.y+b.h+6-hs/2,hs,hs); octx.fill(); octx.stroke();
-    // 回転ハンドル
-    octx.beginPath(); octx.moveTo(b.x+b.w/2,b.y-6); octx.lineTo(b.x+b.w/2,b.y-26); octx.stroke();
-    octx.beginPath(); octx.arc(b.x+b.w/2,b.y-30,6,0,7); octx.fill(); octx.stroke();
+    // 回転ハンドル。枠の「左どなり」に置く。
+    // 以前は枠の真上にあったが、そこは選択ツールバーの真下で、狙うと
+    // 「削除」ボタンに当たってしまい、事実上まったく掴めなかった。
+    const rh=rotHandle(b);
+    octx.beginPath();
+    octx.moveTo(rh.side>0?b.x-6:b.x+b.w+6, b.y+b.h/2);
+    octx.lineTo(rh.x+(rh.side>0?9:-9), rh.y); octx.stroke();
+    octx.beginPath(); octx.arc(rh.x,rh.y,9,0,7); octx.fill(); octx.stroke();
+    // ハンドルの中に回転の矢印を描く
+    octx.save();
+    octx.strokeStyle='#3d7ebd'; octx.lineWidth=1.5;
+    octx.beginPath(); octx.arc(rh.x,rh.y,4.6,-2.5,1.6); octx.stroke();
+    octx.beginPath();
+    octx.moveTo(rh.x+1.2,rh.y-5.8); octx.lineTo(rh.x-2.6,rh.y-4.4); octx.lineTo(rh.x-0.2,rh.y-1.3);
+    octx.closePath(); octx.fillStyle='#3d7ebd'; octx.fill();
+    octx.restore();
+    // ドラッグ中は角度を数字で出す
+    if(mode==='rotate'){
+      const t=(rotDrag>=0?'+':'')+Math.round(rotDrag*180/Math.PI)+'°';
+      octx.font='600 15px Inter, sans-serif'; octx.textAlign='center'; octx.textBaseline='middle';
+      const w=octx.measureText(t).width+14;
+      octx.fillStyle='#31404f';
+      octx.beginPath(); octx.rect(rh.x-w/2,rh.y-34,w,21); octx.fill();
+      octx.fillStyle='#fff'; octx.fillText(t,rh.x,rh.y-23);
+      octx.textAlign='start'; octx.textBaseline='alphabetic';
+    }
   }
   octx.restore();
   positionSelBar();
@@ -1193,13 +1235,15 @@ function grabSel(x,y){
   if(!b||!S.sel.length) return false;
   const c=[b.x+b.w/2,b.y+b.h/2];
   if(Math.hypot(x-(b.x+b.w+6),y-(b.y+b.h+6))<14){
-    mode='scale'; start=[x,y]; lastDist=Math.hypot(x-c[0],y-c[1])||1; pushUndo(); return true;
+    mode='scale'; start=[x,y]; lastDist=Math.hypot(x-c[0],y-c[1])||1; dropPivot(); pushUndo(); return true;
   }
-  if(Math.hypot(x-c[0],y-(b.y-30))<14){
-    mode='rotate'; lastAng=Math.atan2(y-c[1],x-c[0]); pushUndo(); return true;
+  const rh=rotHandle(b);
+  if(Math.hypot(x-rh.x,y-rh.y)<20){            // 指・ペンでも掴めるよう広めに取る
+    const pv=selPivot();
+    mode='rotate'; rotDrag=0; lastAng=Math.atan2(y-pv[1],x-pv[0]); pushUndo(); return true;
   }
   if(x>=b.x-6&&x<=b.x+b.w+6&&y>=b.y-6&&y<=b.y+b.h+6){
-    mode='move'; start=[x,y]; pushUndo(); return true;
+    mode='move'; start=[x,y]; dropPivot(); pushUndo(); return true;
   }
   return false;
 }
@@ -1338,8 +1382,12 @@ function onMove(ev){
     S.selBox=boxOf(S.sel); requestRender(); renderOverlay(); scheduleSave(); return;
   }
   if(mode==='rotate'){
-    const b=S.selBox, c=[b.x+b.w/2,b.y+b.h/2];
-    const a=Math.atan2(y-c[1],x-c[0]); const da=a-lastAng; lastAng=a;
+    const c=selPivot();
+    const a=Math.atan2(y-c[1],x-c[0]);
+    let da=a-lastAng;
+    while(da> Math.PI) da-=Math.PI*2;            // 真左をまたぐ瞬間に一回転しないように
+    while(da<-Math.PI) da+=Math.PI*2;
+    lastAng=a; rotDrag+=da;
     S.sel.forEach(it=>rotateItem(it,da,c[0],c[1]));
     S.selBox=boxOf(S.sel); requestRender(); renderOverlay(); scheduleSave(); return;
   }
@@ -1383,6 +1431,7 @@ function onUp(ev){
     if(poly&&poly.length>2) selectIn(poly);
     lassoPts=null; lassoRect=null; renderOverlay();
   }
+  if(mode==='rotate'){ rotDrag=0; requestOverlay(); }   // 角度表示を消す
   mode=null; cursor=null;
 }
 const uid=()=>Math.random().toString(36).slice(2,10);
@@ -1439,7 +1488,7 @@ function selectIn(poly){
   if(!S.sel.length) S.selBox=null;
   renderOverlay();
 }
-function clearSel(){ S.sel=[]; S.selBox=null; lassoPts=null; lassoRect=null; if(octx) renderOverlay(); }
+function clearSel(){ S.sel=[]; S.selBox=null; dropPivot(); lassoPts=null; lassoRect=null; if(octx) renderOverlay(); }
 function translate(it,dx,dy){
   if(it.t==='stroke') it.p.forEach(p=>{p[0]+=dx;p[1]+=dy;});
   else { it.x+=dx; it.y+=dy; }
@@ -1464,6 +1513,17 @@ function rotateItem(it,a,cx,cy){
 }
 
 /* ---------- 選択ツールバー ---------- */
+const ROT_STEP=Math.PI/12;                     // 15度
+/* 選択中のものを、枠の中心まわりにきっちり同じ角度だけ回す */
+function rotateSel(a){
+  if(!S.sel.length||!S.selBox) return;
+  const [cx,cy]=selPivot();
+  pushUndo();
+  S.sel.forEach(it=>rotateItem(it,a,cx,cy));
+  S.selBox=boxOf(S.sel);
+  render(); renderOverlay(); scheduleSave();
+  toast((a>0?'右':'左')+'に'+Math.round(Math.abs(a)*180/Math.PI)+'°回転',900);
+}
 let selBar=null;
 function positionSelBar(){
   if(!S.selBox||!S.sel.length){ if(selBar){ selBar.remove(); selBar=null; } return; }
@@ -1474,6 +1534,8 @@ function positionSelBar(){
       const copies=S.sel.map(it=>{ const c=JSON.parse(JSON.stringify(it)); c.id=uid(); translate(c,18,18); return c; });
       S.items.push(...copies); S.sel=copies; S.selBox=boxOf(copies); render(); renderOverlay(); scheduleSave(); });
     mk('削除',()=>{ pushUndo(); S.items=S.items.filter(it=>!S.sel.includes(it)); clearSel(); render(); scheduleSave(); });
+    mk('⟲',()=>rotateSel(-ROT_STEP));            // 15度ずつきっちり回す
+    mk('⟳',()=>rotateSel( ROT_STEP));
     mk('前面へ',()=>{ pushUndo(); const s=S.sel.slice(); S.items=S.items.filter(i=>!s.includes(i)).concat(s); render(); scheduleSave(); });
     mk('よく使う文字に登録',()=>{ saveStamp(); });
     mk('編集',()=>{ const t=S.sel.find(i=>i.t==='text'); if(t) openEditor(t); });
