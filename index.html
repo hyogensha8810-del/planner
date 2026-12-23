@@ -278,7 +278,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
       <button class="mini on" id="lasFree">フリーハンド</button>
       <button class="mini" id="lasRect">長方形</button>
     </div>
-    <div class="grp" data-for="select"><span style="color:#8d97a1">囲んだ後：ドラッグで移動 / 右下の角で拡縮 / 左の◎ハンドルで回転（⟲⟳ボタンなら15°ずつ）</span></div>
+    <div class="grp" data-for="select"><span style="color:#8d97a1">囲んだ後：ドラッグで移動 / 右下の角で拡縮 / 右の◎ハンドルで回転（⟲⟳ボタンなら15°ずつ）</span></div>
     <!-- text -->
     <div class="grp" data-for="text">
       <label>書体</label>
@@ -332,7 +332,7 @@ input[type=range]{width:110px;accent-color:var(--accent)}
 /* =========================================================
    Handwriting Planner — core
    ========================================================= */
-const APP_VERSION = 'v18';
+const APP_VERSION = 'v19';
 const GRID_ROWS = 6;            // 何月でもマス目の高さを揃えるための固定行数
 const PAGE_W = 1600, PAGE_H = 1180;
 const L = {
@@ -915,12 +915,13 @@ function liveRender(){
 }
 
 /* ---------- オーバーレイ（選択・なげなわ） ---------- */
-/* 回転ハンドルの位置。枠の左どなりが基本で、紙の左端に寄って
-   はみ出すときだけ右どなりへ逃がす。 */
+/* 回転ハンドルの位置。右利きで手に隠れないよう枠の右どなりが基本。 */
 function rotHandle(b){
   const gap=30;
-  if(b.x-gap-9>4) return {x:b.x-gap, y:b.y+b.h/2, side:1};
-  return {x:b.x+b.w+gap, y:b.y+b.h/2, side:-1};
+  // 右利きで手に隠れないよう、枠の右どなりが既定。
+  // 紙の右端に寄ってはみ出すときだけ左どなりへ逃がす。
+  if(b.x+b.w+gap+9 < PAGE_W-4) return {x:b.x+b.w+gap, y:b.y+b.h/2, side:-1};
+  return {x:b.x-gap, y:b.y+b.h/2, side:1};
 }
 let rotDrag=0;                       // ドラッグ中に回した角度（表示用）
 /* 回転の軸。回すたびに枠を取り直すと枠の中心がじわじわ動き、指の動きと
@@ -967,7 +968,7 @@ function renderOverlay(){
     octx.fillStyle='#fff'; octx.strokeStyle='#3d7ebd'; octx.lineWidth=1.6;
     const hs=8;
     octx.beginPath(); octx.rect(b.x+b.w+6-hs/2,b.y+b.h+6-hs/2,hs,hs); octx.fill(); octx.stroke();
-    // 回転ハンドル。枠の「左どなり」に置く。
+    // 回転ハンドル。枠の「右どなり」に置く。
     // 以前は枠の真上にあったが、そこは選択ツールバーの真下で、狙うと
     // 「削除」ボタンに当たってしまい、事実上まったく掴めなかった。
     const rh=rotHandle(b);
